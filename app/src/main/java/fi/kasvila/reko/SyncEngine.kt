@@ -78,6 +78,7 @@ object SyncEngine {
         val deliveriesNew: Int = 0, val deliveriesUpd: Int = 0,
         val customersNew: Int = 0, val customersUpd: Int = 0,
         val distsNew: Int = 0, val distsUpd: Int = 0,
+        val familiesNew: Int = 0, val familiesUpd: Int = 0,
         val deletesIncoming: Int = 0,
         val aliasesAdded: Int = 0,
         val conflicts: Int = 0
@@ -85,7 +86,8 @@ object SyncEngine {
         fun totalChanges(): Int =
             ringsNew + ringsUpd + productsNew + productsUpd +
                 ordersNew + ordersUpd + deliveriesNew + deliveriesUpd +
-                customersNew + customersUpd + distsNew + distsUpd + aliasesAdded
+                customersNew + customersUpd + distsNew + distsUpd +
+                familiesNew + familiesUpd + aliasesAdded
         fun isEmpty(): Boolean = totalChanges() == 0 && conflicts == 0
     }
 
@@ -100,6 +102,7 @@ object SyncEngine {
         val deliveries: List<RecordPlan<Delivery>>,
         val customers: List<RecordPlan<Customer>>,
         val distributions: List<RecordPlan<Distribution>>,
+        val families: List<RecordPlan<ProductFamily>>,
         val aliases: Map<String, List<String>>,
         val stats: MergeStats,
         val conflicts: List<Conflict>,
@@ -144,6 +147,11 @@ object SyncEngine {
         val distPlans = planRecords(
             local.distributions, incoming.distributions, ls, "dist", "Jakelu", conflicts, ::distConflictFields)
 
+        val familyPlans = planRecords(
+            local.families, incoming.families, ls, "family", "Tuoteperhe", conflicts) { a, b ->
+            familyConflictFields(a, b, local.products + incoming.products)
+        }
+
         // Aliases are additive: a learned name is never wrong, so the union is
         // always the right answer and there is nothing to conflict over.
         var aliasesAdded = 0
@@ -169,9 +177,12 @@ object SyncEngine {
             customersUpd = customerPlans.count { it.action == Action.TAKE },
             distsNew = distPlans.count { it.action == Action.ADD },
             distsUpd = distPlans.count { it.action == Action.TAKE },
+            familiesNew = familyPlans.count { it.action == Action.ADD },
+            familiesUpd = familyPlans.count { it.action == Action.TAKE },
             deletesIncoming = countIncomingDeletes(ringPlans) + countIncomingDeletes(productPlans) +
                 countIncomingDeletes(orderPlans) + countIncomingDeletes(deliveryPlans) +
-                countIncomingDeletes(customerPlans) + countIncomingDeletes(distPlans),
+                countIncomingDeletes(customerPlans) + countIncomingDeletes(distPlans) +
+                countIncomingDeletes(familyPlans),
             aliasesAdded = aliasesAdded,
             conflicts = conflicts.size
         )
@@ -190,6 +201,7 @@ object SyncEngine {
             deliveries = deliveryPlans,
             customers = customerPlans,
             distributions = distPlans,
+            families = familyPlans,
             aliases = mergedAliases,
             stats = stats,
             conflicts = conflicts,
@@ -382,6 +394,19 @@ object SyncEngine {
         return out
     }
 
+    private fun familyConflictFields(a: ProductFamily, b: ProductFamily, products: List<Product>): List<ConflictField> {
+        val names = HashMap<String, String>()
+        for (p in products) if (p.id.isNotBlank() && p.name.isNotBlank()) names[p.id] = p.name
+        fun members(f: ProductFamily): String =
+            if (f.pids.isEmpty()) "(ei tuotteita)"
+            else f.pids.joinToString(", ") { f.labels[it]?.takeIf { l -> l.isNotBlank() } ?: names[it] ?: it }
+        val out = ArrayList<ConflictField>()
+        diff("Nimi", a.name, b.name, out)
+        diff("Tuotteet", members(a), members(b), out)
+        diff("Järjestys", a.sort.toString(), b.sort.toString(), out)
+        return out
+    }
+
     private fun customerConflictFields(a: Customer, b: Customer): List<ConflictField> {
         val out = ArrayList<ConflictField>()
         diff("Nimi", a.name, b.name, out)
@@ -486,6 +511,7 @@ object SyncEngine {
         val deliveries = resolve(plan.deliveries, choices) { a, b -> a ?: b!! }
         val customers = resolve(plan.customers, choices) { a, b -> mergeCustomer(a, b) }
         val distributions = resolve(plan.distributions, choices) { a, b -> mergeDistribution(a, b) }
+        val families = resolve(plan.families, choices) { a, b -> a ?: b!! }
 
         // Heal order/delivery line units against the freshly merged catalog, the
         // same way a v41 catalog import did. Prices and quantities are untouched.
@@ -529,6 +555,7 @@ object SyncEngine {
             deliveries = healedDeliveries,
             customers = customers,
             distributions = distributions,
+            families = families,
             localAliases = plan.aliases,
             currency = plan.incomingCurrency.ifBlank { local.currency },
             defaultVat = if (plan.incomingDefaultVat > 0) plan.incomingDefaultVat else local.defaultVat,
@@ -573,8 +600,11 @@ object SyncEngine {
         if (other == null) return w
         val cost = if (other.cost > 0 && w.cost <= 0) other.cost else w.cost
         val category = if (other.category.isNotBlank() && w.category.isBlank()) other.category else w.category
-        return if (cost == w.cost && category == w.category) w
-        else w.copy(cost = cost, category = category)
+        // v61: diet and allergens are desktop-owned like cost and category.
+        val diet = if (w.diet.isEmpty() && other.diet.isNotEmpty()) other.diet else w.diet
+        val allergens = if (w.allergens.isBlank() && other.allergens.isNotBlank()) other.allergens else w.allergens
+        return if (cost == w.cost && category == w.category && diet == w.diet && allergens == w.allergens) w
+        else w.copy(cost = cost, category = category, diet = diet, allergens = allergens)
     }
 
     /**
@@ -650,6 +680,14 @@ object SyncEngine {
 
     fun stamp(d: Distribution, deviceId: String): Distribution =
         d.copy(updated_at = Reko.nowIso(), origin = d.origin.ifBlank { deviceId })
+
+    fun stamp(f: ProductFamily, deviceId: String): ProductFamily =
+        f.copy(updated_at = Reko.nowIso(), origin = f.origin.ifBlank { deviceId })
+
+    /** A deleted family is a tombstone so the other device learns of it. The
+     *  products themselves are not touched. */
+    fun softDelete(f: ProductFamily, deviceId: String): ProductFamily =
+        stamp(f.copy(deleted = true, deleted_at = Reko.nowIso()), deviceId)
 
     /** Soft-delete: to the trash, not off the disk. */
     fun softDelete(p: Product, deviceId: String): Product =

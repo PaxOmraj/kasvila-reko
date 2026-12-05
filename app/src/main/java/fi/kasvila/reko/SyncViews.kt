@@ -352,6 +352,7 @@ fun SyncPreviewView(
                 ChangeLine("Kuljetukset", s.deliveriesNew, s.deliveriesUpd)
                 ChangeLine("Asiakkaat", s.customersNew, s.customersUpd)
                 ChangeLine("Jakelupoikkeukset", s.distsNew, s.distsUpd)
+                ChangeLine("Tuoteperheet", s.familiesNew, s.familiesUpd)
                 if (s.aliasesAdded > 0) {
                     Text("Opittuja tuotenimiä: +${s.aliasesAdded}",
                         style = MaterialTheme.typography.bodyMedium)

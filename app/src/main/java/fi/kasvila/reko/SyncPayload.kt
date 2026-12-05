@@ -40,7 +40,9 @@ data class SyncPayload(
     val deliveries: List<Delivery> = emptyList(),
     val customers: List<Customer> = emptyList(),
     val distributions: List<Distribution> = emptyList(),
-    val aliases: Map<String, List<String>> = emptyMap()
+    val aliases: Map<String, List<String>> = emptyMap(),
+    /** v61: product families. An older peer simply leaves this out. */
+    val families: List<ProductFamily> = emptyList()
 ) {
     companion object {
         const val FORMAT = "kasvila-reko-sync"
@@ -99,7 +101,8 @@ object SyncFiles {
         deliveries = state.deliveries,
         customers = state.customers,
         distributions = state.distributions,
-        aliases = state.localAliases
+        aliases = state.localAliases,
+        families = state.families
     )
 
     fun encode(p: SyncPayload): String = JSON.encodeToString(p)
@@ -206,6 +209,12 @@ object SyncFiles {
                     // that IS in the file is by definition in use.
                     active = true
                 )
+            },
+            families = p.families.map {
+                it.copy(
+                    updated_at = it.updated_at.ifBlank { stamp },
+                    origin = it.origin.ifBlank { peerDeviceId }
+                )
             }
         )
     }
@@ -220,7 +229,8 @@ object SyncFiles {
             last_sync_at = "",
             orders = p.orders.map { it.copy(updated_at = it.updated_at.ifBlank { stamp }) },
             deliveries = p.deliveries.map { it.copy(updated_at = it.updated_at.ifBlank { stamp }) },
-            aliases = p.aliases
+            aliases = p.aliases,
+            families = p.families.map { it.copy(updated_at = it.updated_at.ifBlank { stamp }) }
         )
     }
 

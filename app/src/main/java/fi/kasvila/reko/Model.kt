@@ -130,6 +130,11 @@ data class Product(
     val vat: Double = 0.0,           // VAT rate %, editable on the phone
     val cost: Double = 0.0,          // cost per unit — READ ONLY, owned by the desktop
     val category: String = "",       // read only, for grouping
+    // v61: read only, from the desktop product card: "vegan", "gluten_free"
+    // and the allergens (own + recipe ingredients) as one comma-separated text.
+    // Used only to filter the product picker; never written by the phone.
+    val diet: List<String> = emptyList(),
+    val allergens: String = "",
     val active: Boolean = true,      // false = discontinued (soft delete)
     override val updated_at: String = "",
     override val deleted: Boolean = false,
@@ -163,6 +168,41 @@ data class Product(
         aliases.sorted().joinToString(","),
         String.format(java.util.Locale.US, "%.2f", vat), active.toString()
     ).joinToString("")
+}
+
+/**
+ * v61: a product family (tuoteperhe) — FavaDuja, Favado … — used to pick order
+ * lines from a short list instead of the whole catalog.
+ *
+ * Mirrors the desktop's `data["tuoteperheet"][fid]` (TK_182) so the same
+ * families serve the quotation/price list there and the order picker here.
+ * Both devices may create, rename, reorder and delete families: the record
+ * syncs like any other, with tombstones so a delete is not resurrected.
+ *
+ * [pids] keeps the member order. [labels] is the short name inside the family
+ * ("Mieto 200 g"); a missing label is derived from the product name by
+ * [Families.labelFor]. The desktop's other family fields (English name,
+ * introduction, picture, ingredient texts) stay on the desktop untouched.
+ */
+@Serializable
+data class ProductFamily(
+    override val id: String = "",
+    val name: String = "",
+    val pids: List<String> = emptyList(),
+    val labels: Map<String, String> = emptyMap(),
+    val sort: Int = 0,
+    override val updated_at: String = "",
+    override val deleted: Boolean = false,
+    override val deleted_at: String = "",
+    override val origin: String = ""
+) : Syncable {
+    override fun syncLabel(): String = name.ifBlank { id }
+
+    override fun ownedSignature(): String = listOf(
+        name, pids.joinToString(","),
+        labels.toSortedMap().entries.joinToString(",") { it.key + "=" + it.value },
+        sort.toString()
+    ).joinToString("\u0001")
 }
 
 /**
@@ -482,8 +522,17 @@ data class AppState(
     /** Bumped when the on-disk shape changes, so [Store] can migrate. */
     val schemaVersion: Int = 2,
     /** The 50 most recent sync events, newest last. */
-    val syncLog: List<SyncLogEntry> = emptyList()
+    val syncLog: List<SyncLogEntry> = emptyList(),
+    /** v61: product families, shared with the desktop. */
+    val families: List<ProductFamily> = emptyList(),
+    /** v61: products hidden from the order pickers on THIS phone ("ei tarjolla
+     *  nyt", e.g. out of season). Local only, never synced. */
+    val hiddenProducts: List<String> = emptyList()
 ) {
+    /** Families offered in pickers and lists: not deleted, sorted. */
+    fun activeFamilies(): List<ProductFamily> =
+        families.filter { !it.deleted }.sortedWith(compareBy({ it.sort }, { it.name.lowercase() }))
+
     /** Products offered in pickers: in use, not deleted. */
     fun activeProducts(): List<Product> = products.filter { it.active && !it.deleted }
 
@@ -532,7 +581,9 @@ data class RingsPayload(
     val currency: String = "€",
     val default_vat: Double = 13.5,
     val rings: List<Ring> = emptyList(),
-    val products: List<Product> = emptyList()
+    val products: List<Product> = emptyList(),
+    /** v61: desktop TK_184+ sends its product families. */
+    val families: List<ProductFamily> = emptyList()
 )
 
 /** Phone -> desktop file. */
@@ -562,7 +613,9 @@ data class BundlePayload(
     val exported_at: String = "",
     val orders: List<Order> = emptyList(),
     val deliveries: List<Delivery> = emptyList(),
-    val aliases: Map<String, List<String>> = emptyMap()
+    val aliases: Map<String, List<String>> = emptyMap(),
+    /** v61: families made or edited on the phone travel back to the desktop. */
+    val families: List<ProductFamily> = emptyList()
 )
 
 // ── constants ───────────────────────────────────────────────────────────────
@@ -661,6 +714,9 @@ object Reko {
     /** Phone-created product id. Kept in its own namespace so it can never collide
      *  with the desktop's sequential "P00001" ids. */
     fun newProductId(): String = "Pph_" + UUID.randomUUID().toString().replace("-", "").take(8)
+
+    /** v61: phone-created family id. Desktop ids are F001…, so no collision. */
+    fun newFamilyId(): String = "Fph_" + UUID.randomUUID().toString().replace("-", "").take(8)
 
     /** Phone-created ring id. Own namespace, same reason as [newProductId]. */
     fun newRingId(): String = "rgph_" + UUID.randomUUID().toString().replace("-", "").take(8)

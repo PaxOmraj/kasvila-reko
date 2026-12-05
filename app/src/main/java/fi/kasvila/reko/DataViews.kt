@@ -47,6 +47,7 @@ fun DataSyncHubView(
     state: AppState,
     onBack: () -> Unit,
     onProducts: () -> Unit,
+    onFamilies: () -> Unit = {},
     onRings: () -> Unit,
     onCustomers: () -> Unit,
     onRoutes: () -> Unit,
@@ -84,6 +85,12 @@ fun DataSyncHubView(
                 title = "Tuotteet ja hinnat",
                 subtitle = "${state.activeProducts().size} tuotetta käytössä",
                 onClick = onProducts
+            )
+            HubRow(
+                title = "Tuoteperheet",
+                subtitle = if (state.activeFamilies().isEmpty()) "Ei vielä perheitä · ryhmittele tuotteet tilauksia varten"
+                else "${state.activeFamilies().size} perhettä",
+                onClick = onFamilies
             )
             HubRow(
                 title = "Ruokapiirit",
@@ -433,6 +440,12 @@ fun ProductEditView(
             ReadOnlyRow("Kate-%", if (marginPctValue != null) pct(marginPctValue) else "– ei tiedossa")
             if (initial?.category?.isNotBlank() == true) {
                 ReadOnlyRow("Ryhmä", initial.category)
+            }
+            if (initial != null && initial.diet.isNotEmpty()) {
+                ReadOnlyRow("Ruokavalio", initial.diet.mapNotNull { Families.DIET_LABELS[it] }.joinToString(", "))
+            }
+            if (initial?.allergens?.isNotBlank() == true) {
+                ReadOnlyRow("Allergeenit", initial.allergens)
             }
             if (initial != null) {
                 ReadOnlyRow("Muokattu", stampShort(initial.updated_at))
