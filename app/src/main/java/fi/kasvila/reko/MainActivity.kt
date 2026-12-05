@@ -187,6 +187,9 @@ private data class DeliveryEditScreen(val delivery: Delivery?) : Screen
 private data object DataSyncHubScreen : Screen
 private data object ProductsScreen : Screen
 private data class ProductEditScreen(val productId: String?) : Screen
+// v61: tuoteperheet
+private data object FamiliesScreen : Screen
+private data class FamilyEditScreen(val familyId: String?) : Screen
 private data object RingsManageScreen : Screen
 private data class RingEditScreen(val ringId: String?) : Screen
 private data object CustomersScreen : Screen
@@ -397,6 +400,12 @@ fun App(
      */
     fun persistStamped(s: AppState) {
         persist(store.purgeTombstones(s))
+    }
+
+    /** v61: "ei tarjolla nyt" — hide a product from the pickers on this phone. */
+    fun setHidden(pid: String, hidden: Boolean) {
+        val cur = state.hiddenProducts.filter { it != pid }
+        persist(state.copy(hiddenProducts = if (hidden) cur + pid else cur))
     }
 
     /**
@@ -626,7 +635,8 @@ fun App(
                 onLearnAlias = { pid, alias ->
                     val cur = state.localAliases[pid] ?: emptyList()
                     persist(state.copy(localAliases = state.localAliases + (pid to (cur + alias).distinct())))
-                }
+                },
+                onSetHidden = { pid, h -> setHidden(pid, h) }
             )
         }
 
@@ -901,7 +911,8 @@ fun App(
                     persist(state.copy(deliveries = state.deliveries.filter { it.id != saved.id } + stamped))
                     Reminders.schedule(context, stamped)
                     screen = KuljetusScreen
-                }
+                },
+                onSetHidden = { pid, h -> setHidden(pid, h) }
             )
         }
 
@@ -913,6 +924,7 @@ fun App(
                 state = state,
                 onBack = { screen = SettingsHubScreen },
                 onProducts = { screen = ProductsScreen },
+                onFamilies = { screen = FamiliesScreen },
                 onRings = { screen = RingsManageScreen },
                 onCustomers = { screen = CustomersScreen },
                 onRoutes = { screen = RoutesScreen },
@@ -952,6 +964,41 @@ fun App(
                         state.copy(products = state.products.map { if (it.id == gone.id) gone else it })
                     )
                     screen = ProductsScreen
+                }
+            )
+        }
+
+        is FamiliesScreen -> {
+            BackHandler { screen = DataSyncHubScreen }
+            FamiliesView(
+                state = state,
+                onBack = { screen = DataSyncHubScreen },
+                onAdd = { screen = FamilyEditScreen(null) },
+                onEdit = { f -> screen = FamilyEditScreen(f.id) },
+                onSaveMany = { changed ->
+                    val stamped = changed.map { SyncEngine.stamp(it, state.deviceId) }
+                    val ids = stamped.map { it.id }.toSet()
+                    persist(state.copy(families = state.families.filter { it.id !in ids } + stamped))
+                }
+            )
+        }
+
+        is FamilyEditScreen -> {
+            BackHandler { screen = FamiliesScreen }
+            val initial = s.familyId?.let { fid -> state.families.firstOrNull { it.id == fid } }
+            FamilyEditView(
+                state = state,
+                initial = initial,
+                onBack = { screen = FamiliesScreen },
+                onSave = { f ->
+                    val stamped = SyncEngine.stamp(f, state.deviceId)
+                    persistStamped(state.copy(families = state.families.filter { it.id != stamped.id } + stamped))
+                    screen = FamiliesScreen
+                },
+                onDelete = { f ->
+                    val gone = SyncEngine.softDelete(f, state.deviceId)
+                    persistStamped(state.copy(families = state.families.map { if (it.id == gone.id) gone else it }))
+                    screen = FamiliesScreen
                 }
             )
         }
@@ -1745,7 +1792,8 @@ private fun OrderEditView(
     onDelete: (Order) -> Unit,
     onSave: (Order) -> Unit,
     onReceipt: (Order) -> Unit,
-    onLearnAlias: (String, String) -> Unit
+    onLearnAlias: (String, String) -> Unit,
+    onSetHidden: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val ring = state.rings.firstOrNull { it.id == ringId }
@@ -1753,7 +1801,9 @@ private fun OrderEditView(
     // aliases, including discontinued ones — an old order text should still be
     // recognised. Catalog for PICKING = only products actually in use.
     val catalog = OrderParser.mergeAliases(state.products, state.localAliases)
-    val catalogProducts = state.activeProducts()
+    val catalogProducts = Families.offered(state)
+    var famFilter by remember { mutableStateOf(Families.FILTER_ALL) }   // v61
+    var showPicker by remember { mutableStateOf(false) }                 // v61
     var customer by remember { mutableStateOf(initial?.customer ?: "") }
     var contact by remember { mutableStateOf(initial?.contact ?: "") }
     var note by remember { mutableStateOf(initial?.note ?: "") }
@@ -1968,15 +2018,35 @@ private fun OrderEditView(
                 }
             }
 
+            // v61: several products at once from families, search and filters
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = { showPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Lis\u00e4\u00e4 tuotteita (perheet, haku)")
+            }
+            if (showPicker) {
+                ProductPickerDialog(
+                    state = state,
+                    customer = customer,
+                    onDismiss = { showPicker = false },
+                    onAdd = { picked -> Families.mergeInto(lines, picked); showPicker = false },
+                    onSetHidden = onSetHidden
+                )
+            }
+
             // add-line — product picked from the menu only (no keyboard)
             Spacer(Modifier.height(10.dp))
+            FamilyFilterField(state, famFilter) { famFilter = it }
+            val pickList = Families.filterByFamily(state, catalogProducts, famFilter)
+            Spacer(Modifier.height(6.dp))
             DropdownField(
                 label = "Valitse tuote",
                 value = if (pName.isBlank()) "" else "$pName  (${Reko.money(pPrice, state.currency)} / $pUnit)",
-                options = catalogProducts.map { "${it.name}  \u2013  ${Reko.money(it.price, state.currency)} / ${it.unit}" },
+                options = pickList.map { "${it.name}  \u2013  ${Reko.money(it.price, state.currency)} / ${it.unit}" },
                 editable = false,
                 onSelectIndex = { idx ->
-                    val pr = catalogProducts[idx]
+                    val pr = pickList[idx]
                     pName = pr.name; pUnit = pr.unit; pPrice = pr.price; pProductId = pr.id
                 }
             )
@@ -2906,7 +2976,7 @@ private fun AiSettingsView(
                     else
                         shareJson(
                             context, "kasvila_reko_kaikki.json",
-                            SyncJson.buildBundle(state.liveOrders, state.liveDeliveries, state.localAliases),
+                            SyncJson.buildBundle(state.liveOrders, state.liveDeliveries, state.localAliases, state.families),
                             "Jaa kaikki (tilaukset + kuljetukset)"
                         )
                 },
@@ -3892,12 +3962,15 @@ private fun DeliveryEditView(
     onRequestNotifPermission: () -> Unit,
     onBack: () -> Unit,
     onDelete: (Delivery) -> Unit,
-    onSave: (Delivery) -> Unit
+    onSave: (Delivery) -> Unit,
+    onSetHidden: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     // Only products in use can be added to a new delivery; existing lines still
     // resolve their name and unit against the full catalog.
-    val deliveryCatalog = state.activeProducts()
+    val deliveryCatalog = Families.offered(state)
+    var famFilter by remember { mutableStateOf(Families.FILTER_ALL) }   // v61
+    var showPicker by remember { mutableStateOf(false) }                 // v61
     var customer by remember { mutableStateOf(initial?.customer ?: "") }
     var contact by remember { mutableStateOf(initial?.contact ?: "") }
     var address by remember { mutableStateOf(initial?.address ?: "") }
@@ -4051,13 +4124,31 @@ private fun DeliveryEditView(
             }
 
             Spacer(Modifier.height(10.dp))
+            Button(onClick = { showPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Lis\u00e4\u00e4 tuotteita (perheet, haku)")
+            }
+            if (showPicker) {
+                ProductPickerDialog(
+                    state = state,
+                    customer = customer,
+                    onDismiss = { showPicker = false },
+                    onAdd = { picked -> Families.mergeInto(lines, picked); showPicker = false },
+                    onSetHidden = onSetHidden
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            FamilyFilterField(state, famFilter) { famFilter = it }
+            val pickList = Families.filterByFamily(state, deliveryCatalog, famFilter)
+            Spacer(Modifier.height(6.dp))
             DropdownField(
                 label = "Valitse tuote",
                 value = if (pName.isBlank()) "" else "$pName  (${Reko.money(pPrice, state.currency)} / $pUnit)",
-                options = deliveryCatalog.map { "${it.name}  \u2013  ${Reko.money(it.price, state.currency)} / ${it.unit}" },
+                options = pickList.map { "${it.name}  \u2013  ${Reko.money(it.price, state.currency)} / ${it.unit}" },
                 editable = false,
                 onSelectIndex = { idx ->
-                    val pr = deliveryCatalog[idx]
+                    val pr = pickList[idx]
                     pName = pr.name; pUnit = pr.unit; pPrice = pr.price; pProductId = pr.id
                 }
             )

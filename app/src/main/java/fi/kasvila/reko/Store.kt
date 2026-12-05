@@ -314,10 +314,15 @@ class Store(context: Context, private val dek: ByteArray? = null) {
             it.deleted && Customer.norm(it.name) !in usedNames &&
                 Reko.daysSince(it.deleted_at) > TOMBSTONE_DAYS
         }
+        val families = state.families.filterNot {
+            it.deleted && Reko.daysSince(it.deleted_at) > TOMBSTONE_DAYS
+        }
         return if (products.size == state.products.size &&
             rings.size == state.rings.size &&
-            customers.size == state.customers.size) state
-        else state.copy(products = products, rings = rings, customers = customers)
+            customers.size == state.customers.size &&
+            families.size == state.families.size) state
+        else state.copy(products = products, rings = rings, customers = customers,
+            families = families)
     }
 }
 
@@ -350,8 +355,9 @@ object SyncJson {
     fun buildBundle(
         orders: List<Order>,
         deliveries: List<Delivery>,
-        aliases: Map<String, List<String>>
+        aliases: Map<String, List<String>>,
+        families: List<ProductFamily> = emptyList()
     ): String = JSON.encodeToString(
         BundlePayload(exported_at = Reko.nowIso(), orders = orders,
-            deliveries = deliveries, aliases = aliases))
+            deliveries = deliveries, aliases = aliases, families = families))
 }

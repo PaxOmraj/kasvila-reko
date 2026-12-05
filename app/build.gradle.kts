@@ -31,8 +31,8 @@ android {
         targetSdk = 34
         // v40+: the app shows this same versionName in the UI via BuildConfig,
         // so the version number lives in ONE place — update it only here.
-        versionCode = 60
-        versionName = "60"
+        versionCode = 61
+        versionName = "61"
     }
 
     signingConfigs {
